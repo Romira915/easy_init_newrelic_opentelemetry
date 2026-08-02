@@ -1,6 +1,6 @@
 [package]
 name = "easy_init_newrelic_opentelemetry"
-version = "0.7.0"
+version = "0.7.1"
 authors = ["Romira915 <me@romira.dev>"]
 description = "A simple builder-pattern API to initialize OpenTelemetry tracing, metrics, and logging exporters for New Relic"
 homepage = "https://github.com/Romira915/easy_init_newrelic_opentelemetry"
@@ -21,7 +21,7 @@ opentelemetry-otlp = { version = "0.32.0", default-features = false, features = 
     "metrics",
     "logs",
     "trace",
-    "http-json",
+    "http-proto",
     "reqwest-blocking-client",
     "reqwest-rustls",
 ] }

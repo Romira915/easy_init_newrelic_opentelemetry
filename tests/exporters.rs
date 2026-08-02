@@ -168,7 +168,7 @@ fn header_value<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
 }
 
 #[test]
-fn exports_traces_metrics_and_logs_to_expected_otlp_endpoints() {
+fn exports_traces_metrics_and_logs_as_otlp_protobuf() {
     let server = MockHttpServer::start();
     let guard = NewRelicSubscriberInitializer::default()
         .newrelic_otlp_endpoint(server.endpoint())
@@ -204,9 +204,12 @@ fn exports_traces_metrics_and_logs_to_expected_otlp_endpoints() {
         );
         assert!(
             header_value(&request.headers, "content-type")
-                .is_some_and(|value| value.starts_with("application/json")),
-            "expected JSON content type for {path}"
+                .is_some_and(|value| value.starts_with("application/x-protobuf")),
+            "expected protobuf content type for {path}"
         );
-        assert!(!request.body.is_empty(), "expected JSON body for {path}");
+        assert!(
+            !request.body.is_empty(),
+            "expected protobuf body for {path}"
+        );
     }
 }
