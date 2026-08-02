@@ -1,6 +1,6 @@
 # Easy Init NewRelic OpenTelemetry
 
-This crate provides a subscriber for OpenTelemetry that sends spans and metrics to New Relic.
+This crate provides a subscriber for OpenTelemetry that sends traces, metrics, and logs to New Relic.
 
 ## Example
 ```rust,no_run
@@ -18,3 +18,16 @@ fn main() {
         .expect("Failed to initialize telemetry");
 }
 ```
+
+## Configuration
+
+Builder values take precedence over environment variables. The following variables
+are used when the corresponding builder value is omitted:
+
+- `NEW_RELIC_LICENSE_KEY`
+- `OTEL_SERVICE_NAME`
+- `OTEL_EXPORTER_OTLP_ENDPOINT`
+
+When no license key is configured, only the local tracing output is enabled.
+Keep the returned `TelemetryGuard` alive until the application exits so pending
+telemetry can be flushed.
