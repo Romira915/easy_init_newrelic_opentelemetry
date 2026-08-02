@@ -24,6 +24,7 @@ use opentelemetry_otlp::ExporterBuildError;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_sdk::metrics::SdkMeterProvider;
 use opentelemetry_sdk::trace::SdkTracerProvider;
+use std::fmt::Display;
 use time::macros::offset;
 use time::UtcOffset;
 use tracing_subscriber::layer::SubscriberExt;
@@ -31,18 +32,21 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 mod initialize;
 
-const NEWRELIC_OTLP_ENDPOINT: &str = "https://otlp.nr-data.net";
+const DEFAULT_OTLP_ENDPOINT: &str = "https://otlp.nr-data.net";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("Failed to build OTLP exporter: {0}")]
     ExporterBuild(#[from] ExporterBuildError),
+    #[error("Failed to initialize tracing subscriber: {0}")]
+    SubscriberInit(#[from] tracing_subscriber::util::TryInitError),
 }
 
 /// A guard that keeps telemetry providers alive and shuts them down on drop.
 ///
 /// Hold this value in your `main` function to ensure telemetry data is flushed
 /// when the application exits.
+#[must_use = "the telemetry guard must be kept alive until the application exits"]
 pub struct TelemetryGuard {
     tracer_provider: Option<SdkTracerProvider>,
     meter_provider: Option<SdkMeterProvider>,
@@ -51,20 +55,34 @@ pub struct TelemetryGuard {
 
 impl Drop for TelemetryGuard {
     fn drop(&mut self) {
-        if let Some(provider) = &self.tracer_provider {
-            if let Err(e) = provider.shutdown() {
-                eprintln!("Failed to shutdown tracer provider: {e}");
-            }
-        }
-        if let Some(provider) = &self.meter_provider {
-            if let Err(e) = provider.shutdown() {
-                eprintln!("Failed to shutdown meter provider: {e}");
-            }
-        }
-        if let Some(provider) = &self.logger_provider {
-            if let Err(e) = provider.shutdown() {
-                eprintln!("Failed to shutdown logger provider: {e}");
-            }
+        shutdown_provider(
+            self.tracer_provider.as_ref(),
+            "tracer",
+            SdkTracerProvider::shutdown,
+        );
+        shutdown_provider(
+            self.meter_provider.as_ref(),
+            "meter",
+            SdkMeterProvider::shutdown,
+        );
+        shutdown_provider(
+            self.logger_provider.as_ref(),
+            "logger",
+            SdkLoggerProvider::shutdown,
+        );
+    }
+}
+
+fn shutdown_provider<T, E>(
+    provider: Option<&T>,
+    provider_name: &str,
+    shutdown: impl FnOnce(&T) -> Result<(), E>,
+) where
+    E: Display,
+{
+    if let Some(provider) = provider {
+        if let Err(error) = shutdown(provider) {
+            eprintln!("Failed to shutdown {provider_name} provider: {error}");
         }
     }
 }
@@ -78,6 +96,16 @@ pub struct NewRelicSubscriberInitializer {
     service_version: Option<String>,
     timestamps_offset: Option<UtcOffset>,
     with_ansi: Option<bool>,
+}
+
+struct ResolvedConfig {
+    otlp_endpoint: String,
+    license_key: Option<String>,
+    service_name: String,
+    host_name: String,
+    service_version: Option<String>,
+    timestamp_offset: UtcOffset,
+    ansi: bool,
 }
 
 impl NewRelicSubscriberInitializer {
@@ -116,6 +144,33 @@ impl NewRelicSubscriberInitializer {
         self
     }
 
+    fn resolve(self) -> ResolvedConfig {
+        let Self {
+            newrelic_otlp_endpoint,
+            newrelic_license_key,
+            newrelic_service_name,
+            host_name,
+            service_version,
+            timestamps_offset,
+            with_ansi,
+        } = self;
+
+        ResolvedConfig {
+            otlp_endpoint: newrelic_otlp_endpoint
+                .or_else(|| std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok())
+                .unwrap_or_else(|| DEFAULT_OTLP_ENDPOINT.to_owned()),
+            license_key: newrelic_license_key
+                .or_else(|| std::env::var("NEW_RELIC_LICENSE_KEY").ok()),
+            service_name: newrelic_service_name
+                .or_else(|| std::env::var("OTEL_SERVICE_NAME").ok())
+                .unwrap_or_default(),
+            host_name: host_name.unwrap_or_default(),
+            service_version,
+            timestamp_offset: timestamps_offset.unwrap_or(offset!(+00:00:00)),
+            ansi: with_ansi.unwrap_or_else(|| std::io::IsTerminal::is_terminal(&std::io::stderr())),
+        }
+    }
+
     /// Initialize OpenTelemetry tracing, metrics, and logging exporters for New Relic.
     ///
     /// Returns a [`TelemetryGuard`] that must be held alive for the lifetime of the application.
@@ -131,28 +186,14 @@ impl NewRelicSubscriberInitializer {
     /// If the license key is not set by either the builder or the environment variable,
     /// OTLP exporters are **skipped** and only the local fmt layer is enabled.
     pub fn init(self) -> Result<TelemetryGuard, Error> {
-        let newrelic_otlp_endpoint = self
-            .newrelic_otlp_endpoint
-            .or_else(|| std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok())
-            .unwrap_or_else(|| NEWRELIC_OTLP_ENDPOINT.to_string());
-        let newrelic_license_key = self
-            .newrelic_license_key
-            .or_else(|| std::env::var("NEW_RELIC_LICENSE_KEY").ok());
-        let newrelic_service_name = self
-            .newrelic_service_name
-            .or_else(|| std::env::var("OTEL_SERVICE_NAME").ok())
-            .unwrap_or_default();
-        let host_name = self.host_name.unwrap_or_default();
-        let timestamps_offset = self.timestamps_offset.unwrap_or(offset!(+00:00:00));
-
-        let ansi = self.with_ansi.unwrap_or_else(|| std::io::IsTerminal::is_terminal(&std::io::stderr()));
+        let config = self.resolve();
         let fmt_layer = tracing_subscriber::fmt::layer()
-            .with_ansi(ansi)
+            .with_ansi(config.ansi)
             .with_file(true)
             .with_line_number(true)
             .with_target(true)
             .with_timer(tracing_subscriber::fmt::time::OffsetTime::new(
-                timestamps_offset,
+                config.timestamp_offset,
                 time::format_description::well_known::Rfc3339,
             ));
         let env_filter =
@@ -165,16 +206,16 @@ impl NewRelicSubscriberInitializer {
             tracer_provider,
             meter_provider,
             logger_provider,
-        ) = if let Some(license_key) = &newrelic_license_key {
-            let resource = resource(&newrelic_service_name, &host_name, self.service_version.as_deref());
+        ) = if let Some(license_key) = config.license_key.as_deref() {
+            let resource = resource(
+                &config.service_name,
+                &config.host_name,
+                config.service_version.as_deref(),
+            );
 
-            let tracer_provider = init_tracer_provider(
-                &newrelic_otlp_endpoint,
-                license_key,
-                resource.clone(),
-            )?;
-            opentelemetry::global::set_tracer_provider(tracer_provider.clone());
-            let tracer = tracer_provider.tracer(newrelic_service_name.clone());
+            let tracer_provider =
+                init_tracer_provider(&config.otlp_endpoint, license_key, resource.clone())?;
+            let tracer = tracer_provider.tracer(config.service_name.clone());
 
             let otel_trace_layer = tracing_opentelemetry::OpenTelemetryLayer::new(tracer)
                 .with_error_records_to_exceptions(true)
@@ -184,21 +225,14 @@ impl NewRelicSubscriberInitializer {
                 .with_location(true)
                 .with_level(true);
 
-            let meter_provider = init_metrics(
-                &newrelic_otlp_endpoint,
-                license_key,
-                resource.clone(),
-            )?;
-            opentelemetry::global::set_meter_provider(meter_provider.clone());
+            let meter_provider =
+                init_metrics(&config.otlp_endpoint, license_key, resource.clone())?;
             init_process_metrics(&meter_provider);
             let otel_metrics_layer =
                 tracing_opentelemetry::MetricsLayer::new(meter_provider.clone());
 
-            let logger_provider = init_logger_provider(
-                &newrelic_otlp_endpoint,
-                license_key,
-                resource,
-            )?;
+            let logger_provider =
+                init_logger_provider(&config.otlp_endpoint, license_key, resource)?;
             let otel_logs_layer =
                 opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge::new(
                     &logger_provider,
@@ -222,12 +256,17 @@ impl NewRelicSubscriberInitializer {
             .with(otel_trace_layer)
             .with(otel_metrics_layer)
             .with(otel_logs_layer)
-            .init();
+            .try_init()?;
 
-        if newrelic_license_key.is_none() {
-            tracing::warn!(
-                "NEW_RELIC_LICENSE_KEY is not set. OTLP exporters are disabled."
-            );
+        if let Some(provider) = tracer_provider.as_ref() {
+            opentelemetry::global::set_tracer_provider(provider.clone());
+        }
+        if let Some(provider) = meter_provider.as_ref() {
+            opentelemetry::global::set_meter_provider(provider.clone());
+        }
+
+        if config.license_key.is_none() {
+            tracing::warn!("NEW_RELIC_LICENSE_KEY is not set. OTLP exporters are disabled.");
         }
 
         Ok(TelemetryGuard {
@@ -262,7 +301,10 @@ mod tests {
             .host_name("test-host")
             .with_ansi(false);
 
-        assert_eq!(init.newrelic_otlp_endpoint.as_deref(), Some("http://localhost:4317"));
+        assert_eq!(
+            init.newrelic_otlp_endpoint.as_deref(),
+            Some("http://localhost:4317")
+        );
         assert_eq!(init.newrelic_license_key.as_deref(), Some("test-key"));
         assert_eq!(init.newrelic_service_name.as_deref(), Some("test-service"));
         assert_eq!(init.host_name.as_deref(), Some("test-host"));

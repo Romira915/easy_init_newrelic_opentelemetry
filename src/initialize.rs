@@ -10,52 +10,62 @@ use opentelemetry_sdk::Resource;
 use std::collections::HashMap;
 use std::time::Instant;
 
+const API_KEY_HEADER: &str = "api-key";
+
+fn signal_endpoint(base_endpoint: &str, signal: &str) -> String {
+    format!("{}/v1/{signal}", base_endpoint.trim_end_matches('/'))
+}
+
+fn api_key_headers(license_key: &str) -> HashMap<String, String> {
+    HashMap::from([(API_KEY_HEADER.to_owned(), license_key.to_owned())])
+}
+
 pub(crate) fn resource(
-    new_relic_service_name: &str,
+    service_name: &str,
     host_name: &str,
     service_version: Option<&str>,
 ) -> Resource {
     let mut attrs = vec![
         KeyValue::new(
             opentelemetry_semantic_conventions::resource::SERVICE_NAME,
-            new_relic_service_name.to_string(),
+            service_name.to_owned(),
         ),
         KeyValue::new(
             opentelemetry_semantic_conventions::resource::HOST_NAME,
-            host_name.to_string(),
+            host_name.to_owned(),
         ),
-            KeyValue::new(
-                opentelemetry_semantic_conventions::resource::SERVICE_INSTANCE_ID,
-                format!("{}:{}", host_name, std::process::id()),
-            ),
-            KeyValue::new(
-                opentelemetry_semantic_conventions::resource::PROCESS_PID,
-                i64::from(std::process::id()),
-            ),
-            KeyValue::new(
-                opentelemetry_semantic_conventions::resource::PROCESS_RUNTIME_NAME,
-                "rust",
-            ),
-            KeyValue::new(
-                opentelemetry_semantic_conventions::resource::PROCESS_EXECUTABLE_NAME,
-                std::env::current_exe()
-                    .ok()
-                    .and_then(|p| {
-                        p.file_name()
-                            .map(|name| name.to_string_lossy().into_owned())
-                    })
-                    .unwrap_or_default(),
-            ),
-            KeyValue::new(
-                opentelemetry_semantic_conventions::resource::OS_TYPE,
-                std::env::consts::OS,
-            ),
-        ];
+        KeyValue::new(
+            opentelemetry_semantic_conventions::resource::SERVICE_INSTANCE_ID,
+            format!("{host_name}:{}", std::process::id()),
+        ),
+        KeyValue::new(
+            opentelemetry_semantic_conventions::resource::PROCESS_PID,
+            i64::from(std::process::id()),
+        ),
+        KeyValue::new(
+            opentelemetry_semantic_conventions::resource::PROCESS_RUNTIME_NAME,
+            "rust",
+        ),
+        KeyValue::new(
+            opentelemetry_semantic_conventions::resource::PROCESS_EXECUTABLE_NAME,
+            std::env::current_exe()
+                .ok()
+                .and_then(|path| {
+                    path.file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                })
+                .unwrap_or_default(),
+        ),
+        KeyValue::new(
+            opentelemetry_semantic_conventions::resource::OS_TYPE,
+            std::env::consts::OS,
+        ),
+    ];
 
     if let Some(version) = service_version {
         attrs.push(KeyValue::new(
             opentelemetry_semantic_conventions::resource::SERVICE_VERSION,
-            version.to_string(),
+            version.to_owned(),
         ));
     }
 
@@ -69,11 +79,8 @@ pub(crate) fn init_logger_provider(
 ) -> Result<SdkLoggerProvider, crate::Error> {
     let exporter = LogExporter::builder()
         .with_http()
-        .with_endpoint(format!("{}/v1/logs", new_relic_otlp_endpoint))
-        .with_headers(HashMap::from([(
-            "api-key".into(),
-            new_relic_license_key.into(),
-        )]))
+        .with_endpoint(signal_endpoint(new_relic_otlp_endpoint, "logs"))
+        .with_headers(api_key_headers(new_relic_license_key))
         .with_protocol(Protocol::HttpJson)
         .build()?;
 
@@ -90,11 +97,8 @@ pub(crate) fn init_tracer_provider(
 ) -> Result<SdkTracerProvider, crate::Error> {
     let exporter = SpanExporter::builder()
         .with_http()
-        .with_endpoint(format!("{}/v1/traces", new_relic_otlp_endpoint))
-        .with_headers(HashMap::from([(
-            "api-key".into(),
-            new_relic_license_key.into(),
-        )]))
+        .with_endpoint(signal_endpoint(new_relic_otlp_endpoint, "traces"))
+        .with_headers(api_key_headers(new_relic_license_key))
         .with_protocol(Protocol::HttpJson)
         .build()?;
 
@@ -159,11 +163,34 @@ pub(crate) fn init_process_metrics(meter_provider: &SdkMeterProvider) {
 fn read_proc_status_field(field: &str) -> Option<u64> {
     let contents = std::fs::read_to_string("/proc/self/status").ok()?;
     for line in contents.lines() {
-        if line.starts_with(field) {
-            return line.split_whitespace().nth(1)?.parse().ok();
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if name == field {
+            return value.split_whitespace().next()?.parse().ok();
         }
     }
     None
+}
+
+pub(crate) fn init_metrics(
+    new_relic_otlp_endpoint: &str,
+    new_relic_license_key: &str,
+    resource: Resource,
+) -> Result<opentelemetry_sdk::metrics::SdkMeterProvider, crate::Error> {
+    let exporter = MetricExporter::builder()
+        .with_http()
+        .with_endpoint(signal_endpoint(new_relic_otlp_endpoint, "metrics"))
+        .with_headers(api_key_headers(new_relic_license_key))
+        .with_protocol(Protocol::HttpJson)
+        .build()?;
+
+    let reader = opentelemetry_sdk::metrics::PeriodicReader::builder(exporter).build();
+
+    Ok(opentelemetry_sdk::metrics::SdkMeterProvider::builder()
+        .with_reader(reader)
+        .with_resource(resource)
+        .build())
 }
 
 #[cfg(test)]
@@ -171,13 +198,10 @@ mod tests {
     use super::*;
     use opentelemetry::Value;
 
-    fn find_attr<'a>(
-        res: &'a Resource,
-        key: &str,
-    ) -> Option<&'a Value> {
+    fn find_attr<'a>(res: &'a Resource, key: &str) -> Option<&'a Value> {
         res.iter()
-            .find(|(k, _)| k.as_str() == key)
-            .map(|(_, v)| v)
+            .find(|(attribute, _)| attribute.as_str() == key)
+            .map(|(_, value)| value)
     }
 
     #[test]
@@ -203,8 +227,8 @@ mod tests {
     fn resource_contains_service_instance_id() {
         let res = resource("svc", "my-host", None);
 
-        let instance_id = find_attr(&res, "service.instance.id")
-            .expect("service.instance.id should be present");
+        let instance_id =
+            find_attr(&res, "service.instance.id").expect("service.instance.id should be present");
         let expected = format!("my-host:{}", std::process::id());
         assert_eq!(instance_id.as_str(), expected);
     }
@@ -221,7 +245,8 @@ mod tests {
     fn resource_contains_service_version_when_provided() {
         let res = resource("svc", "host", Some("1.2.3"));
 
-        let version = find_attr(&res, "service.version").expect("service.version should be present");
+        let version =
+            find_attr(&res, "service.version").expect("service.version should be present");
         assert_eq!(version.as_str(), "1.2.3");
     }
 
@@ -232,41 +257,30 @@ mod tests {
         assert!(find_attr(&res, "service.version").is_none());
     }
 
+    #[test]
+    fn signal_endpoint_removes_trailing_slashes() {
+        assert_eq!(
+            signal_endpoint("https://example.test///", "logs"),
+            "https://example.test/v1/logs"
+        );
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn read_proc_status_field_returns_threads() {
-        let threads = super::read_proc_status_field("Threads");
-        assert!(threads.is_some());
-        assert!(threads.unwrap() >= 1);
+        let threads = read_proc_status_field("Threads");
+        assert!(threads.is_some_and(|value| value >= 1));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn read_proc_status_field_requires_an_exact_field_name() {
+        assert!(read_proc_status_field("ThreadsExtra").is_none());
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn read_proc_status_field_returns_none_for_unknown() {
-        let result = super::read_proc_status_field("NonExistentField");
-        assert!(result.is_none());
+        assert!(read_proc_status_field("NonExistentField").is_none());
     }
-}
-
-pub(crate) fn init_metrics(
-    new_relic_otlp_endpoint: &str,
-    new_relic_license_key: &str,
-    resource: Resource,
-) -> Result<opentelemetry_sdk::metrics::SdkMeterProvider, crate::Error> {
-    let exporter = MetricExporter::builder()
-        .with_http()
-        .with_endpoint(format!("{}/v1/metrics", new_relic_otlp_endpoint))
-        .with_headers(HashMap::from([(
-            "api-key".into(),
-            new_relic_license_key.into(),
-        )]))
-        .with_protocol(Protocol::HttpJson)
-        .build()?;
-
-    let reader = opentelemetry_sdk::metrics::PeriodicReader::builder(exporter).build();
-
-    Ok(opentelemetry_sdk::metrics::SdkMeterProvider::builder()
-        .with_reader(reader)
-        .with_resource(resource)
-        .build())
 }
