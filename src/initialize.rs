@@ -81,7 +81,7 @@ pub(crate) fn init_logger_provider(
         .with_http()
         .with_endpoint(signal_endpoint(new_relic_otlp_endpoint, "logs"))
         .with_headers(api_key_headers(new_relic_license_key))
-        .with_protocol(Protocol::HttpJson)
+        .with_protocol(Protocol::HttpBinary)
         .build()?;
 
     Ok(SdkLoggerProvider::builder()
@@ -99,7 +99,7 @@ pub(crate) fn init_tracer_provider(
         .with_http()
         .with_endpoint(signal_endpoint(new_relic_otlp_endpoint, "traces"))
         .with_headers(api_key_headers(new_relic_license_key))
-        .with_protocol(Protocol::HttpJson)
+        .with_protocol(Protocol::HttpBinary)
         .build()?;
 
     Ok(SdkTracerProvider::builder()
@@ -182,7 +182,7 @@ pub(crate) fn init_metrics(
         .with_http()
         .with_endpoint(signal_endpoint(new_relic_otlp_endpoint, "metrics"))
         .with_headers(api_key_headers(new_relic_license_key))
-        .with_protocol(Protocol::HttpJson)
+        .with_protocol(Protocol::HttpBinary)
         .build()?;
 
     let reader = opentelemetry_sdk::metrics::PeriodicReader::builder(exporter).build();

@@ -21,7 +21,7 @@ opentelemetry-otlp = { version = "0.32.0", default-features = false, features = 
     "metrics",
     "logs",
     "trace",
-    "http-json",
+    "http-proto",
     "reqwest-blocking-client",
     "reqwest-rustls",
 ] }
