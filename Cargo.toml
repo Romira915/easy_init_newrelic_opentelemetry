@@ -1,6 +1,6 @@
 [package]
 name = "easy_init_newrelic_opentelemetry"
-version = "0.7.1"
+version = "0.8.0"
 authors = ["Romira915 <me@romira.dev>"]
 description = "A simple builder-pattern API to initialize OpenTelemetry tracing, metrics, and logging exporters for New Relic"
 homepage = "https://github.com/Romira915/easy_init_newrelic_opentelemetry"
@@ -16,8 +16,8 @@ exclude = [".idea/", ".gitignore", "CLAUDE.md", "Cargo.lock"]
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-opentelemetry = { version = "0.32.0", features = ["metrics", "logs"] }
-opentelemetry-otlp = { version = "0.32.0", default-features = false, features = [
+opentelemetry = { version = "0.33.1", features = ["metrics", "logs"] }
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = [
     "metrics",
     "logs",
     "trace",
@@ -25,15 +25,15 @@ opentelemetry-otlp = { version = "0.32.0", default-features = false, features = 
     "reqwest-blocking-client",
     "reqwest-rustls",
 ] }
-opentelemetry-semantic-conventions = { version = "0.32.1", features = [
+opentelemetry-semantic-conventions = { version = "0.33.1", features = [
     "semconv_experimental",
 ] }
-opentelemetry_sdk = { version = "0.32.1", features = [
+opentelemetry_sdk = { version = "0.33.1", features = [
     "logs",
     "metrics",
 ] }
 tracing = "0.1.44"
-tracing-opentelemetry = "0.33.0"
+tracing-opentelemetry = "0.34.0"
 tracing-subscriber = { version = "0.3.23", features = [
     "alloc",
     "json",
@@ -43,7 +43,7 @@ tracing-subscriber = { version = "0.3.23", features = [
     "time",
 ] }
 time = { version = "0.3.55", features = ["macros", "formatting"] }
-opentelemetry-appender-tracing = "0.32.0"
-thiserror = "2.0.19"
+opentelemetry-appender-tracing = "0.33.1"
+thiserror = "2.0.21"
 
 [dev-dependencies]
